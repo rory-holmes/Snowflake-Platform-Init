@@ -1,0 +1,55 @@
+name: Terraform Snowflake Plan & Apply
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ["terraform/**", "templates/**", "scripts/render_env_config.py"]
+  workflow_dispatch:
+    inputs:
+      env:
+        type: choice
+        options: [dev, prod]
+        default: dev
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.env || 'dev' }}
+    env:
+      SNOWFLAKE_ORGANIZATION_NAME: ${{ secrets.SNOWFLAKE_ORGANIZATION_NAME }}
+      SNOWFLAKE_ACCOUNT_NAME: ${{ secrets.SNOWFLAKE_ACCOUNT_NAME }}
+      SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+      SNOWFLAKE_AUTHENTICATOR: ${{ secrets.SNOWFLAKE_AUTHENTICATOR }}
+      SNOWFLAKE_PRIVATE_KEY_PATH: ${{ runner.temp }}/rsa_key.p8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write private key to runner temp path
+        shell: bash
+        run: |
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > "$SNOWFLAKE_PRIVATE_KEY_PATH"
+          chmod 600 "$SNOWFLAKE_PRIVATE_KEY_PATH"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Jinja2 & render tfvars
+        run: |
+          pip install jinja2
+          python scripts/render_env_config.py --env ${{ inputs.env || 'dev' }} --out terraform/env.tfvars.json
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+
+      - name: Terraform Init & Plan
+        working-directory: terraform
+        run: |
+          terraform init
+          terraform plan -var-file=env.tfvars.json
+
+      - name: Remove temporary key
+        if: always()
+        shell: bash
+        run: rm -f "$SNOWFLAKE_PRIVATE_KEY_PATH"
